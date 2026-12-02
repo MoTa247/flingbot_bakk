@@ -770,7 +770,6 @@ def _simulator_shadow(simulation_left, simulation_right):
 def connect(sim=None, real_grippers=True, planner_env=None,
             simulation_left=None, simulation_right=None):
     """(FlingBotController, DualGripperManager) for the GEMSORT cell; import-time heavy, hence lazy."""
-    from gemsort_lib import robot_io                 # ORC (default) or ARC (GEMSORT_ROBOT_IO=arc)
     from gemsort_lib.flingbot_controller import FlingBotController
     from gemsort_lib.flingbot_gripper import DualGripperManager
     simulation_left, simulation_right = simulation_modes(
@@ -781,12 +780,14 @@ def connect(sim=None, real_grippers=True, planner_env=None,
     if os.environ.get('GEMSORT_DRY_RUN', '1') == '1':
         logger.warning('dry-run: not opening ARC robot sockets or gripper connections')
         return _DryRunController(), None
-    robot = robot_io.CellRobot({
+    from gemsort_lib.cell_client import connect_cell_robot
+    # through the cell runtime (default): it checks and starts every trajectory; direct with GEMSORT_DIRECT_ARC=1
+    robot = connect_cell_robot({
         'left': side_config('left', simulation_left),
         'right': side_config('right', simulation_right),
-    })
+    }, simulation_left, simulation_right, client_name='cloth cell (GemsortArmPair)')
     controller = FlingBotController(robot)
-    if os.environ.get('GEMSORT_MIRROR_TO_SIM', '0') == '1':
+    if os.environ.get('GEMSORT_MIRROR_TO_SIM', '0') == '1' and not getattr(robot, 'runs_through_runtime', False):
         controller.attach_shadow(_simulator_shadow(simulation_left, simulation_right))
     grippers = DualGripperManager(
         planner_env,
