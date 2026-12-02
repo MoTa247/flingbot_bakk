@@ -750,7 +750,7 @@ def _simulator_shadow(simulation_left, simulation_right):
     A shadow that cannot be opened (simulator not running, port busy) is dropped with a warning: mirroring is a
     view onto the real motion and must never be able to prevent it.
     """
-    from arcpy.robots import Robot9DOF
+    from gemsort_lib import robot_io                 # ORC (default) or ARC, as the rest of the cell
     shadow = {}
     for side, simulated in (('left', simulation_left), ('right', simulation_right)):
         if simulated:
@@ -758,7 +758,7 @@ def _simulator_shadow(simulation_left, simulation_right):
             shadow[side] = None
             continue
         try:
-            shadow[side] = Robot9DOF(side_config(side, sim=True))
+            shadow[side] = robot_io.Arm9(side_config(side, sim=True))
             logger.info('[Mirror] %s trajectories will also be sent to the simulator.', side)
         except Exception as error:
             logger.warning('[Mirror] no simulator connection for %s (%s); that side will not be mirrored. '
@@ -770,7 +770,7 @@ def _simulator_shadow(simulation_left, simulation_right):
 def connect(sim=None, real_grippers=True, planner_env=None,
             simulation_left=None, simulation_right=None):
     """(FlingBotController, DualGripperManager) for the GEMSORT cell; import-time heavy, hence lazy."""
-    from arcpy.robots import Robot18DOF
+    from gemsort_lib import robot_io                 # ORC (default) or ARC (GEMSORT_ROBOT_IO=arc)
     from gemsort_lib.flingbot_controller import FlingBotController
     from gemsort_lib.flingbot_gripper import DualGripperManager
     simulation_left, simulation_right = simulation_modes(
@@ -781,7 +781,7 @@ def connect(sim=None, real_grippers=True, planner_env=None,
     if os.environ.get('GEMSORT_DRY_RUN', '1') == '1':
         logger.warning('dry-run: not opening ARC robot sockets or gripper connections')
         return _DryRunController(), None
-    robot = Robot18DOF({
+    robot = robot_io.CellRobot({
         'left': side_config('left', simulation_left),
         'right': side_config('right', simulation_right),
     })
