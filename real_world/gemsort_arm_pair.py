@@ -453,36 +453,55 @@ class GemsortArmPair:
 
         The target itself is Cartesian on purpose (flingbot_config.hover_tcp_targets) so it tracks TABLE_Z; only
         the branch is pinned.
+
+        IK only, no path: the seed picks the branch and is never moved through. Planning a path out of it failed
+        whenever the taught pose itself sits inside a clearance (flingbot_observe holds Bernoulli's joint 3 1 mm from
+        the cable duct, 15 mm required since the planner enforces clearances), which made every prepare_cell() fail.
+        The solved hover pose must clear every clearance; the move to it is planned from the real state as before.
         """
         if self._hover_config is not None:
             return self._hover_config
         import mujoco
-        from gemsort_lib.flingbot_config import hover_tcp_targets, QUAT_DOWN
-        _planner, env, indices = self.planner()
+        from scipy.spatial.transform import Rotation
+        from gemsort_lib.flingbot_config import hover_tcp_targets, QUAT_DOWN, MJ_LOCK, PLANNER_STEPS
+        planner, env, indices = self.planner()
         _load_camera_pose()
         if CAMERA_POSE_ARM is None or CAMERA_POSE_RAIL is None:
             raise RuntimeError('cannot solve the hover configuration: no taught observation pose to seed IK from')
         want_l, want_r = hover_tcp_targets()
-        params = [list(want_l) + list(QUAT_DOWN), list(want_r) + list(QUAT_DOWN)]
+        down = Rotation.from_quat(np.roll(np.asarray(QUAT_DOWN, float), -1))     # [w,x,y,z] -> scipy [x,y,z,w]
         # Seed BOTH chains explicitly. IK converges to whichever branch is nearest its seed, so inheriting
         # whatever the right arm happened to be doing would make the hover solution -- and therefore which
         # transitions are reachable from it -- depend on when it was first requested.
         from gemsort_lib.flingbot_config import (HANGER_POSE_R, LIN_AXIS_X_R, LIN_AXIS_Y_CENTER)
-        backup = env.data.qpos.copy()
-        try:
-            env.data.qpos[:] = 0
-            env.data.qpos[indices['left_arm']] = CAMERA_POSE_ARM
-            env.data.qpos[indices['laxis_left']] = CAMERA_POSE_RAIL
-            env.data.qpos[indices['right_arm']] = HANGER_POSE_R
-            env.data.qpos[indices['laxis_right']] = [LIN_AXIS_X_R, LIN_AXIS_Y_CENTER]
-            mujoco.mj_forward(env.model, env.data)
-            traj = self.plan(params, mode='joint', label='solve hover configuration')
-        finally:
-            env.data.qpos[:] = backup
-            mujoco.mj_forward(env.model, env.data)
-        self._hover_config = {'q_l': np.asarray(traj['q_l'][-1], float), 'q_r': np.asarray(traj['q_r'][-1], float),
-                              'lin_l': np.asarray(traj['lin_l'][-1], float),
-                              'lin_r': np.asarray(traj['lin_r'][-1], float)}
+        data = planner.data
+        with MJ_LOCK:
+            backup = data.qpos.copy()
+            try:
+                data.qpos[:] = 0
+                data.qpos[indices['left_arm']] = CAMERA_POSE_ARM
+                data.qpos[indices['laxis_left']] = CAMERA_POSE_RAIL
+                data.qpos[indices['right_arm']] = HANGER_POSE_R
+                data.qpos[indices['laxis_right']] = [LIN_AXIS_X_R, LIN_AXIS_Y_CENTER]
+                mujoco.mj_forward(planner.model, data)
+                id_l, id_r = planner._get_ee_ids()
+                solved = planner._solve_step(id_l, (np.asarray(want_l, float), down),
+                                             id_r, (np.asarray(want_r, float), down),
+                                             planner._get_active_idx(), iterations=PLANNER_STEPS * 3)
+                mujoco.mj_forward(planner.model, data)
+                clearance, geom1, geom2, _raw = planner._min_dist_info()
+                hover = {'q_l': data.qpos[indices['left_arm']].copy(), 'q_r': data.qpos[indices['right_arm']].copy(),
+                         'lin_l': data.qpos[indices['laxis_left']].copy(),
+                         'lin_r': data.qpos[indices['laxis_right']].copy()}
+            finally:
+                data.qpos[:] = backup
+                mujoco.mj_forward(planner.model, data)
+        if not solved:
+            raise MotionPlanningError(f'solve hover configuration: IK does not reach left={want_l} right={want_r}')
+        if clearance < planner.critical_dist:
+            raise MotionPlanningError(f'solve hover configuration: the hover pose is closer than its clearance '
+                                      f'({geom1} <-> {geom2})')
+        self._hover_config = {k: np.asarray(v, float) for k, v in hover.items()}
         logger.info('hover configuration solved (seeded from the observation pose): q_l %s, rail %s',
                     np.round(self._hover_config['q_l'], 3), np.round(self._hover_config['lin_l'], 3))
         return self._hover_config
